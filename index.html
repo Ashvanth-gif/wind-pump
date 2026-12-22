@@ -1,0 +1,166 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Wind-powered leakhole piston pump</title>
+<meta name="claude:search" content="Interactive 3D simulator of a windmill driving a reciprocating piston pump with a leakhole. Compare normal and leakhole modes, adjust wind, stroke, bore and head, and read live torque and flow graphs.">
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#081426;--p:rgba(20,40,68,.82);--l:#27476d;--c:#38d6f0;--t:#f2f8ff;--m:#9db4d0;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--t);font:14px Barlow,sans-serif}
+h1{font-size:22px;margin:0;padding:10px 14px}
+main{display:grid;grid-template-columns:1fr 320px;gap:10px;padding:0 10px}
+#view{height:66vh;min-height:380px;touch-action:none;border:1px solid var(--l);border-radius:4px;cursor:grab;min-width:0}
+section{background:var(--p);border:1px solid var(--l);border-radius:8px;padding:10px;min-width:0}
+aside{max-height:66vh;overflow:auto}
+label{display:block;margin:6px 0;color:var(--m)}label b{float:right;color:var(--t)}
+input[type=range]{width:100%;accent-color:var(--c)}
+button{background:#14304f;color:var(--t);border:1px solid var(--l);border-radius:5px;padding:6px 10px;margin:2px;font:inherit;cursor:pointer}
+button.on{background:var(--c);color:#04121f}
+.row{display:grid;gap:10px;padding:10px 10px 0;grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}
+#read{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}
+#read span{color:var(--m)}#read b{display:block;font-size:22px;color:var(--c)}
+canvas.g{width:100%;height:190px}p{color:var(--m);margin:6px 0}
+@media(max-width:780px){main{grid-template-columns:1fr}aside{max-height:none}}
+</style></head><body>
+<h1>Wind-powered leakhole piston pump</h1>
+<main><div id="view"></div>
+<aside><section>
+<button id="run">Start</button><button id="reset">Reset</button><button id="slow">Slow motion</button><br>
+<button id="mN">Normal pump</button><button id="mL" class="on">Leakhole pump</button>
+<div id="sl"></div>
+<label><input type="checkbox" id="man"> Set rotor RPM by hand (ignores wind)</label>
+<p>Camera views</p><div id="views"></div><button id="exp">Exploded view</button><p>Show or hide</p><div id="vis"></div>
+<p>Inspect a part (or click it in 3D)</p><div id="parts"></div>
+<p id="info">Drag to orbit. Scroll or pinch to zoom.</p>
+</section></aside></main>
+<div class="row" style="grid-template-columns:1fr"><section id="read"></section></div>
+<div class="row"><section>Torque vs crank angle (N·m)<canvas class="g" id="g1"></canvas></section>
+<section>Flow vs crank angle (L/min)<canvas class="g" id="g2"></canvas></section>
+<section>Steady rotor RPM vs wind speed (m/s)<canvas class="g" id="g3"></canvas></section></div>
+<div class="row"><section><p>Grey is the normal pump, cyan the leakhole pump, orange the leak flow. Leak velocity C = √(2gH/f); leak flow = hole area × C, limited to the piston flow. Below that limit all water leaks and pressure head is f(Q/a)²/2g. Torque = ρg·h·A·|dx/dθ| + friction.</p>
+<p>Assumptions: rotor radius 0.6 m, inertia 1.5 kg·m², torque coefficient 0.5(1 − λ/2.5), friction 0.15 N·m, rod/crank ratio 4, f = 2.6. Suction head, inertia of water and moving parts, and valve losses are ignored. Not experimentally validated.</p></section></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $=id=>document.getElementById(id),PI=Math.PI,G=9.81,F=2.6,R=.6;
+const defs={V:['Wind speed','m/s',1,8,.1,4],N:['Rotor speed (manual)','RPM',0,120,1,40],S:['Stroke','mm',40,100,1,80],D:['Piston diameter','mm',30,70,1,50],d:['Leakhole diameter','mm',1,8,.1,5],H:['Delivery head','m',.5,8,.1,3]};
+let P={},leak=true,on=false,slow=false,th=.3,w=0,qShow=0,tour=0;
+for(const k in defs){const[n,u,a,b,s,v]=defs[k];P[k]=v;
+$('sl').insertAdjacentHTML('beforeend',`<label>${n}<b id="v${k}">${v} ${u}</b><input type="range" id="${k}" min="${a}" max="${b}" step="${s}" value="${v}"></label>`);
+$(k).oninput=e=>{P[k]=+e.target.value;$('v'+k).textContent=P[k]+' '+u;graphs()}}
+// physics (SI)
+function calc(t,om,L){const r=P.S/2000,A=PI*(P.D/2000)**2,a=PI*(P.d/2000)**2,dx=r*(Math.sin(t)+Math.sin(2*t)/8),qp=A*om*Math.max(dx,0);
+let h=dx>0?P.H:0,ql=0;if(L&&dx>0){ql=Math.min(qp,a*Math.sqrt(2*G*P.H/F));h=Math.min(P.H,F*(qp/a)**2/(2*G))}
+return{T:1000*G*h*A*Math.max(dx,0)+.15,q:(qp-ql)*6e4,ql:ql*6e4,p:h}}
+const windT=om=>.5*1.2*PI*R**3*P.V**2*.5*(1-om*R/P.V/2.5);
+function mean(om,L){let T=0,q=0;for(let i=0;i<72;i++){const c=calc(i*PI/36,om,L);T+=c.T/72;q+=c.q/72}return{T,q}}
+const startT=L=>Math.max(...[...Array(90)].map((_,i)=>calc(i*PI/90,.1,L).T));
+function steady(V,L){const o=P.V;P.V=V;let s=0;for(let om=.2;om<25;om+=.1)if(windT(om)>mean(om,L).T)s=om;P.V=o;return s*30/PI}
+// graphs
+function plot(id,series,x1,mark){const c=$(id),W=c.width=c.clientWidth*2,H=c.height=380,g=c.getContext('2d');
+const top=Math.max(.1,...series.flatMap(s=>s[0]))*1.1;g.font='20px Barlow';g.fillStyle='#9db4d0';g.strokeStyle='#27476d';
+for(let i=0;i<=4;i++){const y=H-40-(H-60)*i/4,x=60+(W-80)*i/4;g.fillText((top*i/4).toFixed(1),4,y+6);g.fillText(Math.round(x1*i/4),x-10,H-12);g.beginPath();g.moveTo(60,y);g.lineTo(W-20,y);g.stroke()}
+for(const[d,col]of series){g.strokeStyle=col;g.lineWidth=4;g.beginPath();d.forEach((v,i)=>g.lineTo(60+(W-80)*i/(d.length-1),H-40-(H-60)*v/top));g.stroke()}
+if(mark!=null){const x=60+(W-80)*mark/x1;g.strokeStyle='#fff';g.lineWidth=2;g.beginPath();g.moveTo(x,20);g.lineTo(x,H-40);g.stroke()}}
+let cache;
+function graphs(){cache=null}
+function draw(){const om=Math.max(w,.1);if(!cache){const sp=L=>[...Array(33)].map((_,i)=>steady(i/4,L));cache=[sp(false),sp(true)]}
+const run=(L,k)=>[...Array(121)].map((_,i)=>calc(i*PI/60,om,L)[k]),deg=(th*180/PI)%360,N='#8b9bb0',C='#38d6f0';
+plot('g1',[[run(false,'T'),N],[run(true,'T'),C]],360,deg);
+plot('g2',[[run(false,'q'),N],[run(true,'q'),C],[run(true,'ql'),'#ffa54a']],360,deg);
+plot('g3',[[cache[0],N],[cache[1],C]],8,P.V)}
+// 3D
+const view=$('view'),scene=new THREE.Scene(),cam=new THREE.PerspectiveCamera(40,1,.1,100);
+const ren=new THREE.WebGLRenderer({antialias:true});ren.setPixelRatio(Math.min(devicePixelRatio,2));ren.shadowMap.enabled=true;view.appendChild(ren.domElement);
+scene.background=new THREE.Color('#e9edf1');
+scene.add(new THREE.HemisphereLight(0xcfe6ff,0x1a2438,.9));
+const sun=new THREE.DirectionalLight(0xffffff,.9);sun.position.set(4,8,6);sun.castShadow=true;scene.add(sun);
+const rim=new THREE.PointLight(0x38d6f0,.7);rim.position.set(-4,3,-3);scene.add(rim);
+const M=(color,metalness=.6,roughness=.35,o=1)=>new THREE.MeshStandardMaterial({color,metalness,roughness,transparent:o<1,opacity:o,depthWrite:o==1,side:2});
+const steel=M(0xc4ced8),alu=M(0x8fa3b8),dark=M(0x34465c),brass=M(0xc9a45a),rubber=M(0x15191f,0,.8),glass=M(0xbfeaff,.1,.05,.2),water=M(0x1793ff,0,.1,.45);
+const groups={},picks=[];
+function add(geo,mat,x,y,z,part,parent=scene){const m=new THREE.Mesh(geo,mat);m.position.set(x,y,z);m.userData.part=part;m.castShadow=mat.opacity==1;m.receiveShadow=true;parent.add(m);if(part)picks.push(m);return m}
+const box=(a,b,c)=>new THREE.BoxGeometry(a,b,c),cyl=(r,h,open)=>new THREE.CylinderGeometry(r,r,h,32,1,!!open),grp=n=>{const g=new THREE.Group();scene.add(g);groups[n]=g;return g};
+add(box(30,.1,30),M(0xdde2e8,0,.9),0,-.17,0);add(box(3.8,.12,6.6),dark,0,-.06,.6);
+const fr=grp('Frame');for(const x of[-.75,.75]){add(box(.1,3.2,.1),dark,x,1.6,-.45,null,fr);add(box(.2,.06,1),dark,x,.04,-.3,null,fr)}
+function beam(a,b,r=.045){const u=new THREE.Vector3(...a),v=new THREE.Vector3(...b),d=v.clone().sub(u),m=add(cyl(r,d.length()),dark,0,0,0,null,fr);m.position.copy(u).addScaledVector(d,.5);m.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),d.normalize())}
+const leg=(i,j,h)=>[i*(.85-.7*h/3),h,2.4+j*(.75-.6*h/3)],Q=[[-1,-1],[1,-1],[1,1],[-1,1]];
+Q.forEach(([i,j],n)=>{const[k,m]=Q[(n+1)%4];beam(leg(i,j,0),leg(i,j,3));for(let h=0;h<3;h++){beam(leg(i,j,h),leg(k,m,h+1),.022);beam(leg(k,m,h),leg(i,j,h+1),.022);beam(leg(i,j,h+1),leg(k,m,h+1),.03)}add(cyl(.09,.08),steel,i*.85,.04,2.4+j*.75,null,fr)});
+add(box(.4,.2,.4),alu,0,3.08,2.4,null,fr);beam([0,3.2,2.4],[0,4.15,1.5],.025);add(box(.03,.45,.65),alu,0,4.15,1.35,null,fr);
+for(const y of[.35,1.95,3.2])add(box(1.6,.1,.1),dark,0,y,-.45,null,fr);
+add(box(.3,.22,.35),alu,0,3.2,-.25,null,fr);
+const sh=add(cyl(.06,3.4),steel,0,3.2,1.3,'Rotor shaft');sh.rotation.x=PI/2;
+const ro=grp('Rotor');ro.position.set(0,3.2,3);
+const hub=add(cyl(.17,.2),brass,0,0,0,'Windmill blades',ro);hub.rotation.x=PI/2;
+for(let i=0;i<12;i++){const a=new THREE.Group();a.rotation.z=i*PI/6;ro.add(a);
+const s=new THREE.Shape();s.moveTo(-.05,.2);s.lineTo(.05,.2);s.lineTo(.17,1.3);s.lineTo(-.17,1.3);
+const b=add(new THREE.ExtrudeGeometry(s,{depth:.015,bevelEnabled:false}),alu,0,0,0,'Windmill blades',a);b.rotation.y=.45}
+add(new THREE.TorusGeometry(.85,.02,8,64),steel,0,0,-.04,'Windmill blades',ro);
+const cr=new THREE.Group();cr.position.set(0,3.2,-.05);scene.add(cr);
+const web=add(box(.14,1,.06),brass,0,0,0,'Crankshaft',cr),pin=add(cyl(.05,.25),steel,0,0,.08,'Crankshaft',cr);pin.rotation.x=PI/2;
+const rod=add(box(.08,1,.05),steel,0,0,.13,'Connecting rod');
+const cross=add(cyl(.09,.14),brass,0,0,.13,'Connecting rod'),prod=add(cyl(.035,1),steel,0,0,0,'Piston');
+const cg=grp('Cylinder glass');add(cyl(1,1.35,true),glass,0,1.18,0,'Cylinder',cg);
+const caps=[.48,1.87].map(y=>add(new THREE.TorusGeometry(1,.06,10,48),steel,0,y,0,'Cylinder',cg));caps.forEach(c=>c.rotation.x=PI/2);
+const base=add(cyl(1,.08),steel,0,.47,0,'Cylinder');
+const pis=new THREE.Group();scene.add(pis);
+const body=add(cyl(1,.18),M(0xc4ced8,.5,.3,.65),0,0,0,'Piston',pis),seal=add(new THREE.TorusGeometry(1,.04,8,48),rubber,0,0,0,'Piston',pis);seal.rotation.x=PI/2;
+const hole=add(cyl(1,.2),M(0xffa54a,0,.4),.17,0,.1,'Leakhole',pis);
+const wat=add(cyl(1,1),water,0,.6,0,'Cylinder');
+const pg=grp('Pipes and tanks');
+function tank(x,y,z,part){add(box(1,.8,1),glass,x,y+.4,z,part,pg);add(box(.96,.5,.96),water,x,y+.26,z,part,pg)}
+tank(-1.2,0,1.2,'Water intake');tank(0,1.6,-1.9,'Water discharge');add(box(1.1,1.6,1.1),M(0x8fa3b8,.5,.4,.35),0,.8,-1.9,null,pg);
+const V3=(x,y,z=0)=>new THREE.Vector3(x,y,z);
+function pipe(pts,part){const c=new THREE.CatmullRomCurve3(pts,false,'catmullrom',.05);add(new THREE.TubeGeometry(c,80,.1,12),glass,0,0,0,part,pg);
+const dots=[...Array(36)].map(()=>add(new THREE.SphereGeometry(.055,8,8),M(0x38d6f0,0,.2),0,0,0,null,pg));return{c,dots,u:0}}
+const inP=pipe([V3(-1.2,.25,1.2),V3(-1.2,1,1.2),V3(-1.1,1,0),V3(-.85,.3,0),V3(-.15,.25,0),V3(-.15,.5,0)],'Water intake');
+const outP=pipe([V3(.15,.5),V3(.15,.25),V3(.6,.3,-.3),V3(.6,.5,-1),V3(.55,2.7,-1.3),V3(0,2.8,-1.9),V3(0,2.2,-1.9)],'Water discharge');
+const valve=(x,y,part)=>{add(new THREE.TorusGeometry(.14,.045,8,24),brass,x,y-.08,0,part,pg).rotation.x=PI/2;return add(new THREE.SphereGeometry(.1,20,20),M(0xff5a6a,.3),x,y,0,part,pg)};
+const vin=valve(-.6,.27,'Inlet check valve'),vout=valve(.6,.27,'Outlet check valve');
+const jet=[...Array(14)].map(()=>add(new THREE.SphereGeometry(.028,8,8),water,0,0,0));
+const info={'Windmill blades':'Twelve angled blades turn wind force into torque. High solidity gives the large starting torque a pump needs.','Rotor shaft':'Carries rotor torque to the crank, supported on the frame bearing.','Crankshaft':'Offset pin turns at radius stroke/2, setting the piston travel.','Connecting rod':'Links the crank pin to the piston rod, converting rotation to up-and-down motion.','Piston':'Rising, it draws water in. Falling, it pushes water to the outlet.','Leakhole':'Small orifice through the piston. At low speed water slips through it, so pressure and starting torque stay low.','Cylinder':'Transparent pumping chamber. Its bore and the stroke set the swept volume.','Inlet check valve':'Lifts on the upstroke to admit water and closes on the downstroke.','Outlet check valve':'Opens when pressure reaches delivery head and stops backflow on the upstroke.','Water intake':'Reservoir and suction pipe feeding the cylinder.','Water discharge':'Delivery pipe and collection tank. Flow here is piston flow minus leakage.'};
+const show=n=>$('info').textContent=n+': '+info[n];
+const btn=(p,n,f)=>{const b=document.createElement('button');b.textContent=n;b.onclick=()=>f(b);$(p).appendChild(b);return b};
+for(const n in info)btn('parts',n,()=>show(n));
+for(const n in groups)btn('vis',n,b=>{groups[n].visible=!groups[n].visible;b.classList.toggle('on')}).className='on';
+const mode=L=>{leak=L;$('mL').className=L?'on':'';$('mN').className=L?'':'on'};
+$('mN').onclick=()=>mode(false);$('mL').onclick=()=>mode(true);
+$('run').onclick=()=>{if(!on&&!w)tour=.01;on=!on;$('run').textContent=on?'Pause':'Resume'};
+const views={'Complete machine':[1.05,.18,10,2,1.2],'Rotor':[.45,.1,6,3.2,3],'Crank and rod':[1.35,.1,4,2.5,0],'Cylinder':[1.3,.05,3.6,1.2,0],'Piston and orifice':[1.3,.85,2.8,1.2,0],'Water system':[1.5,.45,8,1,-.3]};
+let goal=null,ex=0,exo=false;for(const n in views)btn('views',n,()=>{goal=views[n];tour=0});
+$('exp').onclick=()=>{exo=!exo;$('exp').className=exo?'on':''};
+$('reset').onclick=()=>{on=false;w=0;th=.3;tour=0;goal=views['Complete machine'];$('run').textContent='Start'};
+$('slow').onclick=()=>{slow=!slow;$('slow').className=slow?'on':''};
+// camera
+let yaw=1.05,pitch=.18,dist=10,ty=2,tz=1.2,last,moved=0,pinch=0;const ptr=new Map();
+view.onpointerdown=e=>{view.setPointerCapture(e.pointerId);ptr.set(e.pointerId,e);last=e;moved=0;tour=0;goal=null};
+view.onpointermove=e=>{if(!ptr.has(e.pointerId))return;ptr.set(e.pointerId,e);
+if(ptr.size>1){const[a,b]=[...ptr.values()],d=Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY);if(pinch)dist*=pinch/d;pinch=d;moved=99}
+else{const dx=e.clientX-last.clientX,dy=e.clientY-last.clientY;yaw-=dx*.008;pitch=Math.max(-.1,Math.min(1.3,pitch+dy*.006));moved+=Math.abs(dx)+Math.abs(dy);last=e}};
+view.onpointerup=view.onpointercancel=e=>{ptr.delete(e.pointerId);pinch=0;if(moved<5){const b=view.getBoundingClientRect(),rc=new THREE.Raycaster();
+rc.setFromCamera({x:(e.clientX-b.left)/b.width*2-1,y:1-(e.clientY-b.top)/b.height*2},cam);
+const hits=rc.intersectObjects(picks).filter(h=>h.object.visible&&h.object.parent.visible);const h=hits.find(h=>h.object.material!==glass)||hits[0];if(h)show(h.object.userData.part)}};
+view.addEventListener('wheel',e=>{e.preventDefault();dist=Math.max(3,Math.min(16,dist*(1+e.deltaY*.001)));tour=0;goal=null},{passive:false});
+let prev=0,tick=0;
+function frame(ms){requestAnimationFrame(frame);const real=Math.min((ms-prev)/1000,.05);prev=ms;const dt=on?real*(slow?.2:1):0;
+for(let i=0;i<8;i++){const s=dt/8;if($('man').checked)w=on?P.N*PI/30:w;else w=Math.max(0,w+(windT(w)-calc(th,Math.max(w,.05),leak).T)/1.5*s);th=(th+w*s)%(2*PI)}
+const c=calc(th,w,leak),r=P.S/200,l=4*r,rp=P.D/200*1.3;
+const px=-r*Math.sin(th),py=3.2+r*Math.cos(th),sy=py-Math.sqrt(l*l-px*px),y=sy-(2-l)-.02;
+ro.rotation.z=cr.rotation.z=th;web.scale.y=r;web.position.y=r/2;pin.position.y=r;
+rod.position.set(px/2,(py+sy)/2,.13);rod.scale.y=l;rod.rotation.z=Math.atan2(-px,py-sy);
+cross.position.y=sy;prod.scale.y=sy-y;prod.position.y=(sy+y)/2;
+pis.position.y=y;body.scale.set(rp,1,rp);seal.scale.set(rp,rp,1);cg.children[0].scale.set(rp+.03,1,rp+.03);caps.forEach(m=>m.scale.set(rp+.03,rp+.03,1));base.scale.set(rp+.05,1,rp+.05);
+hole.visible=leak;const hr=P.d/100;hole.scale.set(hr,1,hr);
+const wh=Math.max(.02,y-.09-.51);wat.scale.set(rp*.97,wh,rp*.97);wat.position.y=.51+wh/2;
+water.color.setHSL(.58,1,.5+.12*c.p/P.H);
+const down=Math.sin(th)>0,moving=w>.05;
+vin.position.y=.27+(moving&&!down?.13:0);vout.position.y=.27+(c.q>0?.13:0);
+const inflow=!down&&moving?Math.abs(Math.sin(th))*w:0;
+for(const[p,v]of[[inP,inflow*.08],[outP,c.q*.03]]){p.u=(p.u+v*dt)%1;p.dots.forEach((m,i)=>{m.position.copy(p.c.getPointAt((i/36+p.u)%1));m.visible=v>0})}
+jet.forEach((m,i)=>{const u=(i/14+ms/600)%1;m.visible=on&&c.ql>0;m.position.set(.17+Math.sin(i*7)*.04*u,y+.1+u*.45,.1+Math.cos(i*5)*.04*u)});
+if(tour){tour+=real;goal=views[tour<2.5?'Rotor':tour<5?'Crank and rod':'Cylinder'];if(tour>7){tour=0;goal=views['Complete machine']}}
+if(goal){const k=Math.min(1,real*3);yaw+=(goal[0]-yaw)*k;pitch+=(goal[1]-pitch)*k;dist+=(goal[2]-dist)*k;ty+=(goal[3]-ty)*k;tz+=(goal[4]-tz)*k}
+ex+=((exo?1:0)-ex)*.08;cg.position.x=ex*1.3;ro.position.z=3+ex*.9;pg.position.x=-ex*1.2;cr.position.z=-.05+ex*.45;rod.position.z=cross.position.z=.13+ex*.8;
+const W=view.clientWidth,H=view.clientHeight;ren.setSize(W,H,false);ren.domElement.style.cssText='width:100%;height:100%';cam.aspect=W/H;cam.updateProjectionMatrix();
+const D=dist*Math.max(1,1.2/cam.aspect);cam.position.set(D*Math.cos(pitch)*Math.sin(yaw),ty+D*Math.sin(pitch),D*Math.cos(pitch)*Math.cos(yaw)+tz);cam.lookAt(0,ty,tz);ren.render(scene,cam);
+if(++tick%10==1){const m=mean(w,leak);$('read').innerHTML=[['Rotor speed',(w*30/PI).toFixed(1)+' RPM'],['Starting torque',startT(leak).toFixed(2)+' N·m'],['Instantaneous torque',c.T.toFixed(2)+' N·m'],['Average torque',m.T.toFixed(2)+' N·m'],['Mean discharge',m.q.toFixed(2)+' L/min'],['Leakage now',c.ql.toFixed(2)+' L/min'],['Crank angle',Math.round(th*180/PI)+'°'],['Piston travel from top',(P.S/2*(1-Math.cos(th)+Math.sin(th)**2/8)).toFixed(1)+' mm']].map(([a,b])=>`<div><span>${a}</span><b>${b}</b></div>`).join('');draw()}}
+requestAnimationFrame(frame);
+</script></body></html>
